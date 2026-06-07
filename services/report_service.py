@@ -4,7 +4,7 @@ import os
 from datetime import date, datetime
 from typing import Dict, List, Optional, Tuple
 
-from sqlalchemy import and_
+from sqlalchemy import and_, func, or_
 
 from database.session import SessionLocal
 from models.entities import Activity, Department, Farmer, Report
@@ -14,6 +14,10 @@ from services.audit_service import AuditService
 
 class ReportService:
     """Filtering, tabular retrieval, and file export for reports."""
+
+    @staticmethod
+    def _is_oft_style_module(module_type: str) -> bool:
+        return module_type in {"On Farm Testing (OFT)", "Front Line Demonstrations (FLD)"}
 
     @staticmethod
     def _normalize_optional_text(value: Optional[str]) -> str:
@@ -32,8 +36,6 @@ class ReportService:
             "Other Extension Activities",
         ]:
             display_season = "N/A"
-        elif module_type == "Front Line Demonstrations (FLD)" and department_name != "Horticulture":
-            display_season = "N/A"
         elif module_type == "On Farm Testing (OFT)" and (
             department_name != "Agronomy" or activity_value == "Refinement"
         ):
@@ -43,7 +45,7 @@ class ReportService:
         else:
             display_season = season_value
 
-        if module_type in ["Front Line Demonstrations (FLD)", "Training Programmes", "Vocational Training Programmes"]:
+        if module_type in ["Training Programmes", "Vocational Training Programmes"]:
             display_activity = "N/A"
         elif module_type == "On Farm Testing (OFT)" and department_name != "Agronomy":
             display_activity = "N/A"
@@ -99,11 +101,160 @@ class ReportService:
         return value
 
     @staticmethod
+    def _has_meaningful_value(record: Dict, key: str) -> bool:
+        value = record.get(key)
+        if value is None:
+            return False
+        text = str(value).strip()
+        return text not in {"", "N/A", "None", "null"}
+
+    @staticmethod
+    def _export_columns(records: List[Dict], filters: Optional[Dict] = None) -> List[str]:
+        module_type = (filters or {}).get("module_type", "All")
+        include_department = (filters or {}).get("department_id") is None
+        modules_in_records = {str(row.get("module_type", "")).strip() for row in records if str(row.get("module_type", "")).strip()}
+
+        # If filtered as All but current result set contains only one module, use that module schema.
+        if module_type == "All" and len(modules_in_records) == 1:
+            only_module = next(iter(modules_in_records))
+            module_type = only_module
+
+        if ReportService._is_oft_style_module(module_type):
+            columns = [
+                "sr_no",
+                "activity_date",
+                "oft_title",
+                "oft_crop_variety",
+                "oft_farmer_count",
+                "farmer_name",
+                "village",
+                "contact_number",
+                "oft_farmer_scientist",
+                "oft_farmer_purpose",
+                "oft_farmer_district",
+                "oft_farmer_tehsil",
+            ]
+            if module_type == "On Farm Testing (OFT)":
+                columns.append("oft_technical_assessment")
+            columns.append("oft_area")
+            if include_department:
+                columns.append("department")
+            columns.extend(["activity_type", "season"])
+            return columns
+
+        if module_type == "Visitor Farmers":
+            return [
+                "sr_no",
+                "module_type",
+                "activity_date",
+                "department",
+                "farmer_name",
+                "village",
+                "district",
+                "tehsil",
+                "contact_number",
+                "activity_type",
+                "description",
+                "remarks",
+            ]
+
+        if module_type and module_type != "All":
+            return [
+                "sr_no",
+                "module_type",
+                "activity_date",
+                "department",
+                "season",
+                "activity_type",
+                "farmer_name",
+                "village",
+                "contact_number",
+                "description",
+                "remarks",
+            ]
+
+        columns = [
+            "sr_no",
+            "module_type",
+            "activity_date",
+            "department",
+            "season",
+            "activity_type",
+            "farmer_name",
+            "village",
+            "contact_number",
+            "district",
+            "tehsil",
+        ]
+
+        optional_columns = [
+            "oft_title",
+            "oft_crop_variety",
+            "oft_farmer_count",
+            "oft_farmer_scientist",
+            "oft_farmer_purpose",
+            "oft_technical_assessment",
+            "oft_area",
+            "description",
+            "remarks",
+        ]
+
+        for col in optional_columns:
+            if any(ReportService._has_meaningful_value(row, col) for row in records):
+                columns.append(col)
+
+        return columns
+
+    @staticmethod
+    def _export_header_labels() -> Dict[str, str]:
+        return {
+            "sr_no": "Sr No",
+            "module_type": "Module",
+            "activity_date": "Date",
+            "department": "Department",
+            "season": "Season",
+            "activity_type": "Activity",
+            "farmer_name": "Farmer Name",
+            "village": "Farmer Village",
+            "district": "District",
+            "tehsil": "Tehsil",
+            "contact_number": "Mobile No.",
+            "description": "Description",
+            "remarks": "Remarks",
+            "oft_title": "Title of OFT",
+            "oft_crop_variety": "Crop Variety",
+            "oft_farmer_count": "No. of Farmers",
+            "oft_farmer_scientist": "Scientist",
+            "oft_farmer_purpose": "Purpose",
+            "oft_farmer_district": "District",
+            "oft_farmer_tehsil": "Tehsil",
+            "oft_technical_assessment": "Technical Assessment",
+            "oft_area": "Area",
+        }
+
+    @staticmethod
+    def get_visible_columns(records: List[Dict], filters: Optional[Dict] = None) -> List[str]:
+        return ReportService._export_columns(records, filters)
+
+    @staticmethod
+    def get_header_labels(filters: Optional[Dict] = None) -> Dict[str, str]:
+        labels = ReportService._export_header_labels().copy()
+        module_type = (filters or {}).get("module_type", "All")
+        if module_type == "On Farm Testing (OFT)":
+            labels["oft_title"] = "Title of OFT"
+        elif module_type == "Front Line Demonstrations (FLD)":
+            labels["oft_title"] = "Title of FLD"
+        else:
+            labels["oft_title"] = "Title"
+        return labels
+
+    @staticmethod
     def query_records(
         start_date: Optional[date],
         end_date: Optional[date],
         department_id: Optional[int],
         module_type: Optional[str],
+        mobile_number: Optional[str] = None,
         page: int = 1,
         page_size: int = 200,
     ) -> Tuple[List[Dict], int]:
@@ -116,14 +267,19 @@ class ReportService:
             )
 
             conditions = []
-            if start_date:
-                conditions.append(Activity.activity_date >= start_date)
-            if end_date:
-                conditions.append(Activity.activity_date <= end_date)
+            if start_date and end_date:
+                conditions.append(
+                    or_(
+                        and_(Activity.activity_date >= start_date, Activity.activity_date <= end_date),
+                        and_(func.date(Activity.created_at) >= start_date, func.date(Activity.created_at) <= end_date),
+                    )
+                )
             if department_id:
                 conditions.append(Activity.department_id == department_id)
             if module_type and module_type != "All":
                 conditions.append(Activity.module_type == module_type)
+            if mobile_number:
+                conditions.append(Farmer.contact_number.ilike(f"%{mobile_number}%"))
 
             if conditions:
                 query = query.filter(and_(*conditions))
@@ -137,6 +293,7 @@ class ReportService:
             )
 
             data: List[Dict] = []
+            serial_start = (page - 1) * page_size
             for activity, farmer, department in rows:
                 normalized = ReportService._normalize_report_row(
                     module_type=activity.module_type,
@@ -144,10 +301,18 @@ class ReportService:
                     season=activity.season,
                     activity_type=activity.activity_type,
                 )
-                location_parts = ReportService._extract_district_tehsil(activity.module_type, activity.remarks)
+                if activity.module_type == "Visitor Farmers":
+                    location_parts = ReportService._extract_district_tehsil(activity.module_type, activity.remarks)
+                elif ReportService._is_oft_style_module(activity.module_type):
+                    location_parts = {
+                        "district": ReportService._normalize_optional_text(activity.oft_farmer_district),
+                        "tehsil": ReportService._normalize_optional_text(activity.oft_farmer_tehsil),
+                    }
+                else:
+                    location_parts = {"district": "N/A", "tehsil": "N/A"}
                 data.append(
                     {
-                        "id": activity.id,
+                        "sr_no": serial_start + len(data) + 1,
                         "module_type": activity.module_type,
                         "farmer_name": ReportService._normalize_optional_text(farmer.farmer_name),
                         "village": ReportService._normalize_optional_text(farmer.village),
@@ -160,6 +325,15 @@ class ReportService:
                         "activity_type": normalized["activity_type"],
                         "description": ReportService._normalize_optional_text(activity.description),
                         "remarks": ReportService._normalize_optional_text(activity.remarks),
+                        "oft_title": ReportService._normalize_optional_text(activity.oft_title),
+                        "oft_crop_variety": ReportService._normalize_optional_text(activity.oft_crop_variety),
+                        "oft_farmer_count": activity.oft_farmer_count if activity.oft_farmer_count is not None else "N/A",
+                        "oft_technical_assessment": ReportService._normalize_optional_text(activity.oft_technical_assessment),
+                        "oft_area": ReportService._normalize_optional_text(activity.oft_area),
+                        "oft_farmer_scientist": ReportService._normalize_optional_text(activity.oft_farmer_scientist),
+                        "oft_farmer_purpose": ReportService._normalize_optional_text(activity.oft_farmer_purpose),
+                        "oft_farmer_district": ReportService._normalize_optional_text(activity.oft_farmer_district),
+                        "oft_farmer_tehsil": ReportService._normalize_optional_text(activity.oft_farmer_tehsil),
                     }
                 )
             return data, total
@@ -167,34 +341,23 @@ class ReportService:
             session.close()
 
     @staticmethod
-    def export_csv(records: List[Dict], output_path: str) -> str:
+    def export_csv(records: List[Dict], output_path: str, filters: Optional[Dict] = None) -> str:
         os.makedirs(os.path.dirname(output_path), exist_ok=True)
-        columns = [
-            "id",
-            "module_type",
-            "farmer_name",
-            "village",
-            "district",
-            "tehsil",
-            "contact_number",
-            "activity_date",
-            "department",
-            "season",
-            "activity_type",
-            "description",
-            "remarks",
-        ]
+        columns = ReportService._export_columns(records, filters)
+        labels = ReportService.get_header_labels(filters)
         with open(output_path, "w", newline="", encoding="utf-8") as csvfile:
             writer = csv.DictWriter(csvfile, fieldnames=columns)
-            writer.writeheader()
+            writer.writerow({col: labels.get(col, col.replace("_", " ").title()) for col in columns})
             for row in records:
-                writer.writerow(row)
+                writer.writerow({col: row.get(col, "") for col in columns})
         return output_path
 
     @staticmethod
-    def export_pdf(records: List[Dict], output_path: str, title: str) -> str:
+    def export_pdf(records: List[Dict], output_path: str, title: str, filters: Optional[Dict] = None) -> str:
         os.makedirs(os.path.dirname(output_path), exist_ok=True)
-        return PDFBuilder.build_activity_report(records, output_path, title)
+        columns = ReportService._export_columns(records, filters)
+        labels = ReportService.get_header_labels(filters)
+        return PDFBuilder.build_activity_report(records, output_path, title, columns=columns, headers=labels)
 
     @staticmethod
     def record_report_generation(

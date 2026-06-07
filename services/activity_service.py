@@ -1,7 +1,7 @@
 from datetime import date
 from typing import Dict, List, Optional, Tuple
 
-from sqlalchemy import and_, or_
+from sqlalchemy import and_, func, or_
 
 from database.session import SessionLocal
 from models.entities import Activity, Department, Farmer
@@ -328,10 +328,11 @@ class ActivityService:
                     base_query = base_query.filter(Activity.season == season)
 
                 if start_date:
-                    base_query = base_query.filter(Activity.activity_date >= start_date)
-
-                if end_date:
-                    base_query = base_query.filter(Activity.activity_date <= end_date)
+                    date_match = or_(
+                        and_(Activity.activity_date >= start_date, Activity.activity_date <= end_date),
+                        and_(func.date(Activity.created_at) >= start_date, func.date(Activity.created_at) <= end_date),
+                    )
+                    base_query = base_query.filter(date_match)
 
             total = base_query.count()
             rows = (

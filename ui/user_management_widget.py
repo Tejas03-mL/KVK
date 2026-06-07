@@ -71,7 +71,7 @@ class UserManagementWidget(QWidget):
         form_layout.addLayout(row)
 
         self.table = QTableWidget(0, 5)
-        self.table.setHorizontalHeaderLabels(["ID", "Username", "Full Name", "Role", "Active"])
+        self.table.setHorizontalHeaderLabels(["Sr No", "Username", "Full Name", "Role", "Active"])
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
 
         root.addWidget(form_card)
@@ -108,11 +108,12 @@ class UserManagementWidget(QWidget):
             return
 
         users = UserService.list_users()
+        self._users = users
         self.table.setRowCount(0)
         for i, user in enumerate(users):
             self.table.insertRow(i)
             values = [
-                user.id,
+            i + 1,
                 user.username,
                 user.full_name,
                 user.role,
@@ -128,10 +129,10 @@ class UserManagementWidget(QWidget):
             return
 
         user_id_item = self.table.item(selected, 0)
-        if user_id_item is None:
+        if selected >= len(getattr(self, "_users", [])):
             return
 
-        user_id = int(user_id_item.text())
+        user_id = int(self._users[selected].id)
         try:
             UserService.set_active_status(user_id, status, self.current_user.id)
             QMessageBox.information(self, "Success", "User status updated.")

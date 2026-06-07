@@ -4,6 +4,7 @@ from uuid import uuid4
 
 from PyQt5.QtCore import QDate, Qt
 from PyQt5.QtWidgets import (
+    QButtonGroup,
     QCompleter,
     QComboBox,
     QDateEdit,
@@ -20,6 +21,7 @@ from PyQt5.QtWidgets import (
     QTableWidget,
     QTableWidgetItem,
     QScrollArea,
+    QRadioButton,
     QSizePolicy,
     QTextEdit,
     QVBoxLayout,
@@ -73,11 +75,12 @@ MH_DISTRICT_TEHSILS = {
 class ActivityFormWidget(QWidget):
     """Reusable form and table widget for each activity module."""
 
-    def __init__(self, module_name: str, current_user, read_only: bool = False):
+    def __init__(self, module_name: str, current_user, read_only: bool = False, on_data_changed=None):
         super().__init__()
         self.module_name = module_name
         self.current_user = current_user
         self.read_only = read_only
+        self.on_data_changed = on_data_changed
         self.departments = ActivityService.list_departments()
         self.villages = ActivityService.list_villages()
         self.activity_type_presets = {
@@ -120,10 +123,18 @@ class ActivityFormWidget(QWidget):
         self.page_size = 100
         self.total_records = 0
         self.oft_farmer_forms = []
+        self.current_farmer_index = 0
 
         self._build_ui()
         self._apply_role_permissions()
         self._load_table()
+
+    def _is_oft_style_module(self) -> bool:
+        return self.module_name in ["On Farm Testing (OFT)", "Front Line Demonstrations (FLD)"]
+
+    def _notify_data_changed(self) -> None:
+        if callable(self.on_data_changed):
+            self.on_data_changed()
 
     def _build_ui(self) -> None:
         page_layout = QVBoxLayout(self)
@@ -150,7 +161,7 @@ class ActivityFormWidget(QWidget):
         self.mode_label = QLabel("")
         root.addWidget(self.mode_label)
 
-        if self.module_name == "On Farm Testing (OFT)":
+        if self._is_oft_style_module():
             self._build_oft_ui(root)
             return
 
@@ -204,6 +215,34 @@ class ActivityFormWidget(QWidget):
         self.description_input.setFixedHeight(65)
         self.remarks_input.setFixedHeight(65)
 
+        fld_description_widget = self.description_input
+        fld_description_label = "Description"
+        if self.module_name == "Front Line Demonstrations (FLD)":
+            self.description_input.hide()
+            self.fld_technical_group = QButtonGroup(self)
+            self.fld_t1_radio = QRadioButton("T1")
+            self.fld_t2_radio = QRadioButton("T2")
+            self.fld_t3_radio = QRadioButton("T3")
+            self.fld_technical_group.addButton(self.fld_t1_radio)
+            self.fld_technical_group.addButton(self.fld_t2_radio)
+            self.fld_technical_group.addButton(self.fld_t3_radio)
+
+            fld_row = QWidget()
+            fld_row_layout = QHBoxLayout(fld_row)
+            fld_row_layout.setContentsMargins(0, 0, 0, 0)
+            fld_row_layout.setSpacing(18)
+            fld_row_layout.addWidget(self.fld_t1_radio)
+            fld_row_layout.addWidget(self.fld_t2_radio)
+            fld_row_layout.addWidget(self.fld_t3_radio)
+            fld_row_layout.addStretch(1)
+
+            self.fld_t1_radio.toggled.connect(lambda checked: self.description_input.setPlainText("T1") if checked else None)
+            self.fld_t2_radio.toggled.connect(lambda checked: self.description_input.setPlainText("T2") if checked else None)
+            self.fld_t3_radio.toggled.connect(lambda checked: self.description_input.setPlainText("T3") if checked else None)
+
+            fld_description_widget = fld_row
+            fld_description_label = "Technical Assessment*"
+
         self.department_label = QLabel("Department*")
         self.season_label = QLabel("Season*")
         self.activity_type_label = QLabel("Activity Type*")
@@ -236,7 +275,7 @@ class ActivityFormWidget(QWidget):
             form_right.addRow(self.department_label, self.department_combo)
             form_right.addRow(self.season_label, self.season_combo)
             form_right.addRow(self.activity_type_label, self.activity_type_input)
-            form_right.addRow("Description", self.description_input)
+            form_right.addRow(fld_description_label, fld_description_widget)
             form_right.addRow("Remarks", self.remarks_input)
 
         if self.module_name == "Front Line Demonstrations (FLD)":
@@ -288,18 +327,12 @@ class ActivityFormWidget(QWidget):
         btn_row = QHBoxLayout()
         self.save_btn = QPushButton("Save")
         self.reset_btn = QPushButton("Reset")
-        self.edit_btn = QPushButton("Edit")
-        self.delete_btn = QPushButton("Delete")
 
         self.save_btn.clicked.connect(self._save_record)
         self.reset_btn.clicked.connect(self._reset_form)
-        self.edit_btn.clicked.connect(self._edit_record)
-        self.delete_btn.clicked.connect(self._delete_record)
 
         btn_row.addWidget(self.save_btn)
         btn_row.addWidget(self.reset_btn)
-        btn_row.addWidget(self.edit_btn)
-        btn_row.addWidget(self.delete_btn)
         btn_row.addStretch(1)
         if self.module_name == "Visitor Farmers":
             form_layout.addLayout(btn_row, 1, 0)
@@ -364,7 +397,7 @@ class ActivityFormWidget(QWidget):
         
         if self.module_name == "Visitor Farmers":
             headers = [
-                "ID",
+                "Sr No",
                 "Farmer",
                 "Village",
                 "Contact",
@@ -378,7 +411,7 @@ class ActivityFormWidget(QWidget):
             ]
         elif self.module_name == "On Farm Testing (OFT)":
             headers = [
-                "ID",
+                "Sr No",
                 "Date",
                 "Title of OFT",
                 "Crop Variety",
@@ -391,7 +424,7 @@ class ActivityFormWidget(QWidget):
             ]
         else:
             headers = [
-                "ID",
+                "Sr No",
                 "Farmer",
                 "Village",
                 "Contact",
@@ -410,15 +443,22 @@ class ActivityFormWidget(QWidget):
         pager_row = QHBoxLayout()
         self.prev_btn = QPushButton("Previous")
         self.next_btn = QPushButton("Next")
-        self.fld_table_edit_btn = None
-        self.fld_table_delete_btn = None
-        if self.module_name == "Front Line Demonstrations (FLD)":
-            self.fld_table_edit_btn = QPushButton("Open Edit Dialog")
-            self.fld_table_delete_btn = QPushButton("Delete Selected")
-            self.fld_table_edit_btn.setEnabled(False)
-            self.fld_table_delete_btn.setEnabled(False)
-            self.fld_table_edit_btn.clicked.connect(self._open_fld_edit_dialog)
-            self.fld_table_delete_btn.clicked.connect(self._delete_record)
+        self.table_edit_btn = None
+        self.table_delete_btn = None
+        
+        if self.module_name in ("Front Line Demonstrations (FLD)", "Visitor Farmers"):
+            self.table_edit_btn = QPushButton("Open Edit Dialog")
+            self.table_delete_btn = QPushButton("Delete Selected")
+            self.table_edit_btn.setEnabled(False)
+            self.table_delete_btn.setEnabled(False)
+            
+            if self.module_name == "Front Line Demonstrations (FLD)":
+                self.table_edit_btn.clicked.connect(self._open_fld_edit_dialog)
+            else:  # Visitor Farmers
+                self.table_edit_btn.clicked.connect(self._open_visitor_farmers_edit_dialog)
+            
+            self.table_delete_btn.clicked.connect(self._delete_record)
+        
         self.page_label = QLabel("Page 1")
 
         self.prev_btn.clicked.connect(self._prev_page)
@@ -426,9 +466,9 @@ class ActivityFormWidget(QWidget):
 
         pager_row.addWidget(self.prev_btn)
         pager_row.addWidget(self.next_btn)
-        if self.fld_table_edit_btn is not None:
-            pager_row.addWidget(self.fld_table_edit_btn)
-            pager_row.addWidget(self.fld_table_delete_btn)
+        if self.table_edit_btn is not None:
+            pager_row.addWidget(self.table_edit_btn)
+            pager_row.addWidget(self.table_delete_btn)
         pager_row.addWidget(self.page_label)
         pager_row.addStretch(1)
 
@@ -438,6 +478,7 @@ class ActivityFormWidget(QWidget):
         root.addWidget(table_card)
 
     def _build_oft_ui(self, root: QVBoxLayout) -> None:
+        module_short = "OFT" if self.module_name == "On Farm Testing (OFT)" else "FLD"
         selection_card = QFrame()
         selection_card.setObjectName("Card")
         selection_layout = QGridLayout(selection_card)
@@ -506,8 +547,8 @@ class ActivityFormWidget(QWidget):
         self.oft_show_btn.clicked.connect(self._show_oft_farmer_boxes)
 
         self.description_input = QTextEdit()
+        self.description_input.setFixedHeight(70)
         self.description_input.setPlaceholderText("Enter technical assessment")
-        self.description_input.setFixedHeight(90)
 
         self.remarks_input = QLineEdit()
         self.remarks_input.setPlaceholderText("Enter area")
@@ -519,7 +560,7 @@ class ActivityFormWidget(QWidget):
         self.season_combo.setMinimumHeight(34)
 
         form_layout.addRow("Date*", self.date_input)
-        form_layout.addRow("Title of OFT*", self.farmer_name_input)
+        form_layout.addRow(f"Title of {module_short}*", self.farmer_name_input)
         form_layout.addRow("Crop Variety*", self.village_input)
         farmers_row = QHBoxLayout()
         farmers_row.setSpacing(8)
@@ -527,7 +568,8 @@ class ActivityFormWidget(QWidget):
         farmers_row.addWidget(self.oft_show_btn)
         farmers_row.addStretch(1)
         form_layout.addRow("No. of Farmers*", farmers_row)
-        form_layout.addRow("Technical Assessment*", self.description_input)
+        if self.module_name == "On Farm Testing (OFT)":
+            form_layout.addRow("Technical Assessment*", self.description_input)
         form_layout.addRow("Area*", self.remarks_input)
 
         self.oft_farmer_boxes_card = QFrame()
@@ -540,24 +582,15 @@ class ActivityFormWidget(QWidget):
         btn_row.setSpacing(10)
         self.save_btn = QPushButton("Save")
         self.reset_btn = QPushButton("Reset")
-        self.edit_btn = QPushButton("Edit")
-        self.delete_btn = QPushButton("Delete")
 
         self.save_btn.setMinimumHeight(34)
         self.reset_btn.setMinimumHeight(34)
-        self.edit_btn.setMinimumHeight(34)
-        self.delete_btn.setMinimumHeight(34)
-        self.edit_btn.setText("Edit (Dialog)")
 
         self.save_btn.clicked.connect(self._save_record)
         self.reset_btn.clicked.connect(self._reset_form)
-        self.edit_btn.clicked.connect(self._edit_record)
-        self.delete_btn.clicked.connect(self._delete_record)
 
         btn_row.addWidget(self.save_btn)
         btn_row.addWidget(self.reset_btn)
-        btn_row.addWidget(self.edit_btn)
-        btn_row.addWidget(self.delete_btn)
         btn_row.addStretch(1)
         form_layout.addRow(btn_row)
 
@@ -573,14 +606,15 @@ class ActivityFormWidget(QWidget):
         self.oft_boxes_scroll = QScrollArea()
         self.oft_boxes_scroll.setWidgetResizable(True)
         self.oft_boxes_scroll.setWidget(self.oft_farmer_boxes_card)
-        self.oft_boxes_scroll.setMinimumHeight(220)
-        self.oft_boxes_scroll.setMaximumHeight(360)
+        self.oft_boxes_scroll.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self.oft_boxes_scroll.setMinimumHeight(500)
+        self.oft_boxes_scroll.setMaximumHeight(700)
         self.oft_boxes_scroll.verticalScrollBar().setSingleStep(18)
         self.oft_boxes_scroll.hide()
         root.addWidget(self.oft_boxes_scroll)
 
         save_all_row = QHBoxLayout()
-        self.oft_save_all_btn = QPushButton("Save All Changes")
+        self.oft_save_all_btn = QPushButton(f"Save All {module_short} Changes")
         self.oft_save_all_btn.setMinimumHeight(36)
         self.oft_save_all_btn.clicked.connect(self._save_record)
         save_all_row.addWidget(self.oft_save_all_btn)
@@ -635,11 +669,10 @@ class ActivityFormWidget(QWidget):
 
         table_layout.addLayout(filters_row)
 
-        self.table = QTableWidget(0, 17)
         headers = [
-            "ID",
+            "Sr No",
             "Date",
-            "Title of OFT",
+            f"Title of {module_short}",
             "Crop Variety",
             "No. of Farmers",
             "Farmer Name",
@@ -649,12 +682,16 @@ class ActivityFormWidget(QWidget):
             "Purpose",
             "District",
             "Tehsil",
-            "Technical Assessment",
+        ]
+        if self.module_name == "On Farm Testing (OFT)":
+            headers.append("Technical Assessment")
+        headers.extend([
             "Area",
             "Department",
             "Activity",
             "Season",
-        ]
+        ])
+        self.table = QTableWidget(0, len(headers))
         self.table.setHorizontalHeaderLabels(headers)
         self.table.setSelectionBehavior(QTableWidget.SelectRows)
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
@@ -667,7 +704,10 @@ class ActivityFormWidget(QWidget):
         self.oft_table_delete_btn = QPushButton("Delete Selected")
         self.oft_table_edit_btn.setEnabled(False)
         self.oft_table_delete_btn.setEnabled(False)
-        self.oft_table_edit_btn.clicked.connect(self._open_oft_edit_dialog)
+        if self.module_name == "On Farm Testing (OFT)":
+            self.oft_table_edit_btn.clicked.connect(self._open_oft_edit_dialog)
+        else:
+            self.oft_table_edit_btn.clicked.connect(self._open_fld_edit_dialog)
         self.oft_table_delete_btn.clicked.connect(self._delete_record)
         self.page_label = QLabel("Page 1")
 
@@ -686,7 +726,7 @@ class ActivityFormWidget(QWidget):
         root.addWidget(table_card)
 
     def _update_oft_form_visibility(self) -> None:
-        if self.module_name != "On Farm Testing (OFT)":
+        if not self._is_oft_style_module():
             return
 
         department_selected = self.department_combo.currentData() is not None
@@ -707,11 +747,9 @@ class ActivityFormWidget(QWidget):
             self.oft_save_all_btn.setEnabled(header_ready and self.oft_boxes_visible)
 
         self.save_btn.setEnabled(header_ready)
-        self.edit_btn.setEnabled(header_ready and self.selected_activity_id is not None)
-        self.delete_btn.setEnabled(header_ready and self.selected_activity_id is not None)
 
     def _show_oft_farmer_boxes(self) -> None:
-        if self.module_name != "On Farm Testing (OFT)":
+        if not self._is_oft_style_module():
             return
 
         count_text = self.contact_input.text().strip()
@@ -727,128 +765,294 @@ class ActivityFormWidget(QWidget):
             if widget is not None:
                 widget.deleteLater()
 
+        # Initialize farmer forms with data structures
         for index in range(farmer_count):
-            box = QFrame()
-            box.setObjectName("Card")
-            box_layout = QFormLayout(box)
-            box_layout.setHorizontalSpacing(12)
-            box_layout.setVerticalSpacing(8)
-            box_layout.setLabelAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-
-            box_title = QLabel(f"Farmer Form {index + 1} of {farmer_count}")
-            box_title.setObjectName("CardTitle")
-            box_layout.addRow(box_title)
-
-            farmer_name = QLineEdit()
-            farmer_name.setMinimumHeight(32)
-            district = QComboBox()
-            district.setEditable(True)
-            district.addItem("Select District", None)
-            for district_name in sorted(MH_DISTRICT_TEHSILS.keys()):
-                district.addItem(district_name, district_name)
-            district.lineEdit().setPlaceholderText("Select district")
-            self._configure_searchable_combo(district)
-            district.setMinimumHeight(32)
-
-            tehsil = QComboBox()
-            tehsil.setEditable(True)
-            tehsil.addItem("Select Tehsil", None)
-            tehsil.setEnabled(False)
-            tehsil.lineEdit().setPlaceholderText("Select tehsil")
-            self._configure_searchable_combo(tehsil)
-            tehsil.setMinimumHeight(32)
-
-            village = QComboBox()
-            village.setEditable(True)
-            village.setInsertPolicy(QComboBox.NoInsert)
-            village.setCurrentIndex(-1)
-            village.setEnabled(False)
-            village.lineEdit().setPlaceholderText("Select village")
-            self._configure_searchable_combo(village)
-            village.setMinimumHeight(32)
-
-            mobile = QLineEdit()
-            mobile.setMinimumHeight(32)
-            scientist = QLineEdit()
-            scientist.setMinimumHeight(32)
-            purpose = QComboBox()
-            purpose.addItems(["Visitor Entry", "Consultation"])
-            purpose.setMinimumHeight(32)
-
-            save_farmer_btn = QPushButton("Save Farmer Data")
-            save_farmer_btn.setMinimumHeight(32)
-            farmer_save_state = QLabel("Not saved")
-
-            def _refresh_box_villages(_index: int = -1, district_combo=district, tehsil_combo=tehsil, village_combo=village) -> None:
-                district_value = district_combo.currentText().strip()
-                tehsil_value = tehsil_combo.currentText().strip()
-                if self._is_valid_district(district_value) and self._is_valid_tehsil(district_value, tehsil_value):
-                    village_combo.setEnabled(True)
-                    villages = ActivityService.list_villages_for_visitor(district_value, tehsil_value)
-                else:
-                    village_combo.setEnabled(False)
-                    villages = []
-                village_combo.blockSignals(True)
-                village_combo.clear()
-                village_combo.addItems(villages)
-                village_combo.setCurrentIndex(-1)
-                village_combo.blockSignals(False)
-
-            def _refresh_tehsils(_index: int = -1, district_combo=district, tehsil_combo=tehsil, village_combo=village) -> None:
-                district_value = district_combo.currentText().strip()
-                tehsil_combo.blockSignals(True)
-                tehsil_combo.clear()
-                tehsil_combo.addItem("Select Tehsil", None)
-                if self._is_valid_district(district_value):
-                    for tehsil_name in MH_DISTRICT_TEHSILS.get(district_value, []):
-                        tehsil_combo.addItem(tehsil_name, tehsil_name)
-                    tehsil_combo.setEnabled(True)
-                else:
-                    tehsil_combo.setEnabled(False)
-                tehsil_combo.setCurrentIndex(0)
-                tehsil_combo.blockSignals(False)
-                _refresh_box_villages()
-
-            district.currentIndexChanged.connect(_refresh_tehsils)
-            tehsil.currentIndexChanged.connect(_refresh_box_villages)
-
-            box_layout.addRow(f"Farmer {index + 1} Name*", farmer_name)
-            box_layout.addRow("District*", district)
-            box_layout.addRow("Tehsil*", tehsil)
-            box_layout.addRow("Village*", village)
-            box_layout.addRow("Mobile No.*", mobile)
-            box_layout.addRow("Name of Scientist*", scientist)
-            box_layout.addRow("Purpose*", purpose)
-            farmer_btn_row = QHBoxLayout()
-            farmer_btn_row.addWidget(save_farmer_btn)
-            farmer_btn_row.addWidget(farmer_save_state)
-            farmer_btn_row.addStretch(1)
-            box_layout.addRow(farmer_btn_row)
-
             form_state = {
                 "index": index,
-                "farmer_name": farmer_name,
-                "district": district,
-                "tehsil": tehsil,
-                "village": village,
-                "mobile": mobile,
-                "scientist": scientist,
-                "purpose": purpose,
+                "farmer_name": QLineEdit(),
+                "district": QComboBox(),
+                "tehsil": QComboBox(),
+                "village": QComboBox(),
+                "mobile": QLineEdit(),
+                "scientist": QLineEdit(),
+                "purpose": QComboBox(),
                 "saved": False,
-                "state_label": farmer_save_state,
-                "save_btn": save_farmer_btn,
             }
             self.oft_farmer_forms.append(form_state)
 
-            save_farmer_btn.clicked.connect(lambda _checked=False, form=form_state: self._save_oft_farmer_form(form))
-
-            self.oft_farmer_boxes_layout.addWidget(box)
-
+        # Build and display the first farmer form
+        self._display_farmer_form(0)
         self.oft_boxes_visible = True
         self.oft_farmer_boxes_card.setVisible(True)
         self.oft_boxes_scroll.setVisible(True)
         self._update_oft_saved_summary()
         self._update_oft_form_visibility()
+
+    def _setup_farmer_form_widgets(self, form_state) -> None:
+        """Configure combo boxes and connections for a farmer form"""
+        district = form_state["district"]
+        tehsil = form_state["tehsil"]
+        village = form_state["village"]
+        
+        # Configure District
+        district.setEditable(True)
+        district.addItem("Select District", None)
+        for district_name in sorted(MH_DISTRICT_TEHSILS.keys()):
+            district.addItem(district_name, district_name)
+        district.lineEdit().setPlaceholderText("Select district")
+        self._configure_searchable_combo(district)
+        district.setMinimumHeight(32)
+
+        # Configure Tehsil
+        tehsil.setEditable(True)
+        tehsil.addItem("Select Tehsil", None)
+        tehsil.setEnabled(False)
+        tehsil.lineEdit().setPlaceholderText("Select tehsil")
+        self._configure_searchable_combo(tehsil)
+        tehsil.setMinimumHeight(32)
+
+        # Configure Village
+        village.setEditable(True)
+        village.setInsertPolicy(QComboBox.NoInsert)
+        village.setCurrentIndex(-1)
+        village.setEnabled(False)
+        village.lineEdit().setPlaceholderText("Select village")
+        self._configure_searchable_combo(village)
+        village.setMinimumHeight(32)
+
+        # Configure other fields
+        form_state["farmer_name"].setMinimumHeight(32)
+        form_state["mobile"].setMinimumHeight(32)
+        form_state["scientist"].setMinimumHeight(32)
+        form_state["purpose"].addItems(["Visitor Entry", "Consultation"])
+        form_state["purpose"].setMinimumHeight(32)
+
+        # Set up district/tehsil/village cascading
+        def _refresh_box_villages(_index: int = -1) -> None:
+            district_value = district.currentText().strip()
+            tehsil_value = tehsil.currentText().strip()
+            if self._is_valid_district(district_value) and self._is_valid_tehsil(district_value, tehsil_value):
+                village.setEnabled(True)
+                villages = ActivityService.list_villages_for_visitor(district_value, tehsil_value)
+            else:
+                village.setEnabled(False)
+                villages = []
+            village.blockSignals(True)
+            village.clear()
+            village.addItems(villages)
+            village.setCurrentIndex(-1)
+            village.blockSignals(False)
+
+        def _refresh_tehsils(_index: int = -1) -> None:
+            district_value = district.currentText().strip()
+            tehsil.blockSignals(True)
+            tehsil.clear()
+            tehsil.addItem("Select Tehsil", None)
+            if self._is_valid_district(district_value):
+                for tehsil_name in MH_DISTRICT_TEHSILS.get(district_value, []):
+                    tehsil.addItem(tehsil_name, tehsil_name)
+                tehsil.setEnabled(True)
+            else:
+                tehsil.setEnabled(False)
+            tehsil.setCurrentIndex(0)
+            tehsil.blockSignals(False)
+            _refresh_box_villages()
+
+        district.currentIndexChanged.connect(_refresh_tehsils)
+        tehsil.currentIndexChanged.connect(_refresh_box_villages)
+
+    def _display_farmer_form(self, farmer_index: int) -> None:
+        """Display a specific farmer form (sequential view)"""
+        if farmer_index < 0 or farmer_index >= len(self.oft_farmer_forms):
+            return
+
+        previous_index = self.current_farmer_index
+        if 0 <= previous_index < len(self.oft_farmer_forms):
+            previous_form = self.oft_farmer_forms[previous_index]
+            for key in ["farmer_name", "district", "tehsil", "village", "mobile", "scientist", "purpose"]:
+                prev_widget = previous_form.get(key)
+                if prev_widget is not None and prev_widget.parent() is not None:
+                    prev_widget.setParent(None)
+
+        self.current_farmer_index = farmer_index
+        
+        # Clear existing widgets
+        while self.oft_farmer_boxes_layout.count():
+            item = self.oft_farmer_boxes_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+                continue
+            child_layout = item.layout()
+            if child_layout is not None:
+                while child_layout.count():
+                    child_item = child_layout.takeAt(0)
+                    child_widget = child_item.widget()
+                    if child_widget is not None:
+                        child_widget.deleteLater()
+                child_layout.deleteLater()
+
+        form_state = self.oft_farmer_forms[farmer_index]
+        
+        # Setup widgets if not already done
+        if form_state["district"].count() == 0:
+            self._setup_farmer_form_widgets(form_state)
+        
+        # Create main form card
+        box = QFrame()
+        box.setObjectName("Card")
+        box_layout = QFormLayout(box)
+        box_layout.setHorizontalSpacing(12)
+        box_layout.setVerticalSpacing(8)
+        box_layout.setLabelAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        box.setMinimumHeight(450)
+        box.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+
+        # Title
+        box_title = QLabel(f"Farmer Form {farmer_index + 1} of {len(self.oft_farmer_forms)}")
+        box_title.setObjectName("CardTitle")
+        box_layout.addRow(box_title)
+
+        # Form fields
+        box_layout.addRow(f"Farmer {farmer_index + 1} Name*", form_state["farmer_name"])
+        box_layout.addRow("District*", form_state["district"])
+        box_layout.addRow("Tehsil*", form_state["tehsil"])
+        box_layout.addRow("Village*", form_state["village"])
+        box_layout.addRow("Mobile No.*", form_state["mobile"])
+        box_layout.addRow("Name of Scientist*", form_state["scientist"])
+        box_layout.addRow("Purpose*", form_state["purpose"])
+
+        # Status label
+        status_label = QLabel("Not saved" if not form_state["saved"] else "Saved ✓")
+        status_label.setStyleSheet("color: " + ("green" if form_state["saved"] else "orange") + ";")
+        box_layout.addRow("Status:", status_label)
+
+        self.oft_farmer_boxes_layout.addWidget(box)
+
+        # Navigation and action buttons
+        nav_layout = QHBoxLayout()
+        nav_layout.setSpacing(10)
+
+        save_next_btn = QPushButton("Save & Next" if farmer_index < len(self.oft_farmer_forms) - 1 else "Save & Finish")
+        save_next_btn.setMinimumHeight(32)
+        save_next_btn.clicked.connect(lambda: self._save_and_next_farmer(farmer_index))
+        nav_layout.addWidget(save_next_btn)
+
+        prev_btn = QPushButton("Previous")
+        prev_btn.setMinimumHeight(32)
+        prev_btn.setEnabled(farmer_index > 0)
+        prev_btn.clicked.connect(lambda: self._previous_farmer(farmer_index))
+        nav_layout.addWidget(prev_btn)
+
+        next_btn = QPushButton("Next")
+        next_btn.setMinimumHeight(32)
+        next_btn.setEnabled(farmer_index < len(self.oft_farmer_forms) - 1)
+        next_btn.clicked.connect(lambda: self._next_farmer(farmer_index))
+        nav_layout.addWidget(next_btn)
+
+        reset_btn = QPushButton("Reset")
+        reset_btn.setMinimumHeight(32)
+        reset_btn.setStyleSheet("background-color: #fff3cd;")
+        reset_btn.clicked.connect(lambda: self._reset_current_farmer(farmer_index))
+        nav_layout.addWidget(reset_btn)
+
+        nav_layout.addStretch(1)
+        self.oft_farmer_boxes_layout.addLayout(nav_layout)
+
+
+    def _save_and_next_farmer(self, farmer_index: int) -> None:
+        """Validate and save current farmer, then move to next"""
+        if farmer_index >= len(self.oft_farmer_forms):
+            return
+
+        form_state = self.oft_farmer_forms[farmer_index]
+        
+        if not self._validate_oft_farmer_form(form_state):
+            return
+
+        # Mark as saved
+        form_state["saved"] = True
+        self._update_oft_saved_summary()
+
+        farmer_count = len(self.oft_farmer_forms)
+        
+        # If this is the last farmer, show submit dialog
+        if farmer_index == farmer_count - 1:
+            self._show_final_submit_dialog()
+        else:
+            # Move to next farmer
+            self._display_farmer_form(farmer_index + 1)
+
+    def _previous_farmer(self, current_index: int) -> None:
+        """Navigate to previous farmer form"""
+        if current_index > 0:
+            self._display_farmer_form(current_index - 1)
+
+    def _next_farmer(self, current_index: int) -> None:
+        """Navigate to next farmer form"""
+        if current_index < len(self.oft_farmer_forms) - 1:
+            self._display_farmer_form(current_index + 1)
+
+    def _reset_current_farmer(self, farmer_index: int) -> None:
+        """Clear all fields in current farmer form"""
+        if farmer_index >= len(self.oft_farmer_forms):
+            return
+
+        form_state = self.oft_farmer_forms[farmer_index]
+        
+        # Clear all fields
+        form_state["farmer_name"].clear()
+        form_state["district"].setCurrentIndex(0)
+        form_state["tehsil"].setCurrentIndex(0)
+        form_state["village"].setCurrentIndex(-1)
+        form_state["mobile"].clear()
+        form_state["scientist"].clear()
+        form_state["purpose"].setCurrentIndex(0)
+        
+        # Reset saved status
+        form_state["saved"] = False
+        
+        # Refresh display
+        self._display_farmer_form(farmer_index)
+        self._update_oft_saved_summary()
+
+    def _show_final_submit_dialog(self) -> None:
+        """Show final submit dialog when all farmers are saved"""
+        module_short = "OFT" if self.module_name == "On Farm Testing (OFT)" else "FLD"
+        all_saved = all(form.get("saved") for form in self.oft_farmer_forms)
+        
+        if not all_saved:
+            QMessageBox.warning(self, "Incomplete", "Please save all farmer forms before submitting.")
+            return
+
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Confirm Submission")
+        dialog.resize(400, 250)
+        
+        layout = QVBoxLayout(dialog)
+        
+        message = QLabel(
+            f"All {len(self.oft_farmer_forms)} farmer forms have been filled and saved.\n\n"
+            f"Click 'Save All {module_short} Data' to submit all records."
+        )
+        message.setWordWrap(True)
+        layout.addWidget(message)
+        
+        layout.addStretch(1)
+        
+        buttons = QHBoxLayout()
+        save_all_btn = QPushButton(f"Save All {module_short} Data")
+        save_all_btn.setMinimumHeight(34)
+        save_all_btn.clicked.connect(lambda: [dialog.accept(), self._save_all_oft_records()])
+        buttons.addWidget(save_all_btn)
+        
+        cancel_btn = QPushButton("Cancel")
+        cancel_btn.setMinimumHeight(34)
+        cancel_btn.clicked.connect(dialog.reject)
+        buttons.addWidget(cancel_btn)
+        
+        layout.addLayout(buttons)
+        dialog.exec_()
 
     def _collect_oft_common_payload(self):
         payload = self._collect_payload()
@@ -888,24 +1092,8 @@ class ActivityFormWidget(QWidget):
             return False
         return True
 
-    def _save_oft_farmer_form(self, form_state) -> None:
-        if self.module_name != "On Farm Testing (OFT)":
-            return
-
-        common_payload = self._collect_oft_common_payload()
-        if common_payload is None:
-            return
-
-        if not self._validate_oft_farmer_form(form_state):
-            return
-
-        form_state["saved"] = True
-        form_state["state_label"].setText("Saved")
-        form_state["save_btn"].setText("Saved")
-        self._update_oft_saved_summary()
-
     def _update_oft_saved_summary(self) -> None:
-        if self.module_name != "On Farm Testing (OFT)":
+        if not self._is_oft_style_module():
             return
         saved_count = sum(1 for form_state in self.oft_farmer_forms if form_state.get("saved"))
         total_count = len(self.oft_farmer_forms)
@@ -968,7 +1156,8 @@ class ActivityFormWidget(QWidget):
                 }
                 ActivityService.create_activity(payload, self.current_user.id)
 
-            QMessageBox.information(self, "Saved", "All OFT farmer records saved successfully.")
+            module_short = "OFT" if self.module_name == "On Farm Testing (OFT)" else "FLD"
+            QMessageBox.information(self, "Saved", f"All {module_short} farmer records saved successfully.")
             self._reset_form()
             self.current_page = 1
             self._load_table()
@@ -991,11 +1180,13 @@ class ActivityFormWidget(QWidget):
         self.department_combo.setEnabled(False)
         self.season_combo.setEnabled(False)
         self.activity_type_input.setEnabled(False)
-        self.description_input.setReadOnly(True)
+        if self.module_name == "Front Line Demonstrations (FLD)" and hasattr(self, "fld_technical_group"):
+            for btn in self.fld_technical_group.buttons():
+                btn.setEnabled(False)
+        else:
+            self.description_input.setReadOnly(True)
         self.remarks_input.setReadOnly(True)
         self.save_btn.setEnabled(False)
-        self.edit_btn.setEnabled(False)
-        self.delete_btn.setEnabled(False)
         if hasattr(self, "oft_save_all_btn"):
             self.oft_save_all_btn.setEnabled(False)
 
@@ -1007,7 +1198,7 @@ class ActivityFormWidget(QWidget):
         if self.module_name == "Visitor Farmers":
             # Visitor Farmers uses a custom field sequence and keeps season as internal default.
             season_value = "Kharif"
-        elif self.module_name == "On Farm Testing (OFT)":
+        elif self._is_oft_style_module():
             season_value = self.season_combo.currentText().strip()
         elif self.module_name == "Front Line Demonstrations (FLD)":
             # FLD does not use activity type in UI; store a stable default value.
@@ -1043,14 +1234,16 @@ class ActivityFormWidget(QWidget):
                 f"District: {self.district_input.currentText().strip()} | "
                 f"Tehsil: {self.tehsil_input.currentText().strip()}"
             )
-        elif self.module_name == "On Farm Testing (OFT)":
-            description_value = self.description_input.toPlainText().strip()
+        elif self._is_oft_style_module():
+            description_value = self._get_oft_technical_assessment()
             remarks_value = self.remarks_input.text().strip()
+        elif self.module_name == "Front Line Demonstrations (FLD)":
+            description_value = self._get_fld_technical_assessment()
 
         return {
             "module_type": self.module_name,
             "farmer_name": self.farmer_name_input.text().strip(),
-            "village": self.village_input.text().strip() if self.module_name == "On Farm Testing (OFT)" else self.village_input.currentText().strip(),
+            "village": self.village_input.text().strip() if self._is_oft_style_module() else self.village_input.currentText().strip(),
             "contact_number": self.contact_input.text().strip(),
             "activity_date": self.date_input.date().toPyDate(),
             "department_id": self.department_combo.currentData(),
@@ -1060,11 +1253,53 @@ class ActivityFormWidget(QWidget):
             "remarks": remarks_value,
         }
 
+    def _get_fld_technical_assessment(self) -> str:
+        if self.module_name != "Front Line Demonstrations (FLD)" or not hasattr(self, "fld_technical_group"):
+            return self.description_input.toPlainText().strip()
+        checked = self.fld_technical_group.checkedButton()
+        if checked is not None:
+            return checked.text().strip()
+        return self.description_input.toPlainText().strip()
+
+    def _set_fld_technical_assessment(self, value: str) -> None:
+        normalized = (value or "").strip().upper()
+        self.description_input.setPlainText((value or "").strip())
+        if self.module_name != "Front Line Demonstrations (FLD)" or not hasattr(self, "fld_technical_group"):
+            return
+        for btn in self.fld_technical_group.buttons():
+            btn.blockSignals(True)
+            btn.setChecked(False)
+            btn.blockSignals(False)
+        for btn in self.fld_technical_group.buttons():
+            if btn.text().strip().upper() == normalized:
+                btn.blockSignals(True)
+                btn.setChecked(True)
+                btn.blockSignals(False)
+                break
+
+    def _clear_fld_technical_assessment(self) -> None:
+        self.description_input.clear()
+        if self.module_name != "Front Line Demonstrations (FLD)" or not hasattr(self, "fld_technical_group"):
+            return
+        for btn in self.fld_technical_group.buttons():
+            btn.blockSignals(True)
+            btn.setChecked(False)
+            btn.blockSignals(False)
+
+    def _get_oft_technical_assessment(self) -> str:
+        return self.description_input.toPlainText().strip()
+
+    def _set_oft_technical_assessment(self, value: str) -> None:
+        self.description_input.setPlainText((value or "").strip())
+
+    def _clear_oft_technical_assessment(self) -> None:
+        self.description_input.clear()
+
     def _refresh_activity_type_options(self) -> None:
         current_value = self.activity_type_input.currentText().strip()
         options = self.activity_type_presets.get(self.module_name, ["General Activity"])
 
-        if self.module_name == "On Farm Testing (OFT)":
+        if self._is_oft_style_module():
             has_department = self.department_combo.currentData() is not None
             if not has_department:
                 options = ["Select Department First"]
@@ -1076,8 +1311,8 @@ class ActivityFormWidget(QWidget):
         self.activity_type_input.addItems(options)
 
         # OFT and Extension Activities keep strict dropdown options.
-        self.activity_type_input.setEditable(self.module_name not in ["On Farm Testing (OFT)", "Extension Activities"])
-        if self.module_name == "On Farm Testing (OFT)":
+        self.activity_type_input.setEditable(self.module_name not in ["On Farm Testing (OFT)", "Front Line Demonstrations (FLD)", "Extension Activities"])
+        if self._is_oft_style_module():
             has_department = self.department_combo.currentData() is not None
             self.activity_type_input.setEnabled(has_department)
             if not has_department and self.activity_type_input.count() > 0:
@@ -1104,13 +1339,13 @@ class ActivityFormWidget(QWidget):
             self.season_combo.setEnabled(False)
             return
 
-        if self.module_name == "On Farm Testing (OFT)":
+        if self._is_oft_style_module():
             self.season_label.setVisible(True)
             self.season_combo.setVisible(True)
             self.season_combo.setEnabled(True)
             return
         
-        if self.module_name != "On Farm Testing (OFT)":
+        if not self._is_oft_style_module():
             if self.module_name == "Extension Activities":
                 self.department_label.setVisible(False)
                 self.department_combo.setVisible(False)
@@ -1180,7 +1415,7 @@ class ActivityFormWidget(QWidget):
             payload["contact_number"],
         ]
 
-        if self.module_name == "On Farm Testing (OFT)":
+        if self._is_oft_style_module():
             required.extend([payload["description"], self.remarks_input.text().strip()])
 
         if self.module_name == "Visitor Farmers":
@@ -1197,24 +1432,24 @@ class ActivityFormWidget(QWidget):
                 ]
             )
 
-        if self.module_name not in ["Front Line Demonstrations (FLD)", "Training Programmes", "Vocational Training Programmes"]:
+        if self.module_name not in ["Training Programmes", "Vocational Training Programmes"]:
             required.append(payload["activity_type"])
         if any(not x for x in required):
             QMessageBox.warning(self, "Validation", "Please fill all required fields marked with *.")
             return False
 
-        if self.module_name == "On Farm Testing (OFT)":
+        if self._is_oft_style_module():
             if not self.department_combo.currentData():
                 QMessageBox.warning(self, "Validation", "Please select Department first.")
                 return False
             if payload["activity_type"] != "Assessment":
-                QMessageBox.warning(self, "Validation", "Activity Type is fixed to Assessment for OFT.")
+                QMessageBox.warning(self, "Validation", "Activity Type is fixed to Assessment.")
                 return False
             if payload["season"] not in ["Kharif", "Rabi"]:
-                QMessageBox.warning(self, "Validation", "Please select OFT Season.")
+                QMessageBox.warning(self, "Validation", "Please select Season.")
                 return False
 
-        if self.module_name == "On Farm Testing (OFT)":
+        if self._is_oft_style_module():
             if not payload["contact_number"].isdigit():
                 QMessageBox.warning(self, "Validation", "No. of Farmers must be numeric.")
                 return False
@@ -1224,7 +1459,7 @@ class ActivityFormWidget(QWidget):
         return True
 
     def _save_record(self) -> None:
-        if self.module_name == "On Farm Testing (OFT)":
+        if self._is_oft_style_module():
             self._save_all_oft_records()
             return
 
@@ -1249,6 +1484,9 @@ class ActivityFormWidget(QWidget):
         if self.module_name == "On Farm Testing (OFT)":
             self._open_oft_edit_dialog()
             return
+        if self.module_name == "Front Line Demonstrations (FLD)":
+            self._open_fld_edit_dialog()
+            return
 
         payload = self._collect_payload()
         if not self._validate_payload(payload):
@@ -1263,6 +1501,10 @@ class ActivityFormWidget(QWidget):
             QMessageBox.critical(self, "Error", f"Could not update record: {exc}")
 
     def _open_oft_edit_dialog(self) -> None:
+        if self.module_name != "On Farm Testing (OFT)":
+            self._open_fld_edit_dialog()
+            return
+
         batch_records = ActivityService.fetch_oft_batch_records(self.selected_activity_id, self.oft_selected_batch_key)
         if not batch_records:
             QMessageBox.warning(self, "Selection", "Could not load OFT data for edit dialog.")
@@ -1308,7 +1550,8 @@ class ActivityFormWidget(QWidget):
         edit_count = QLineEdit(str(common.get("oft_farmer_count") or len(batch_records)))
         edit_count.setReadOnly(True)
         edit_technical = QTextEdit(common.get("oft_technical_assessment", ""))
-        edit_technical.setFixedHeight(90)
+        edit_technical.setFixedHeight(70)
+        edit_technical.setPlaceholderText("Enter technical assessment")
         edit_area = QLineEdit(common.get("oft_area", ""))
 
         edit_department = QComboBox()
@@ -1436,7 +1679,8 @@ class ActivityFormWidget(QWidget):
         buttons.rejected.connect(dialog.reject)
 
         def _save_dialog_changes() -> None:
-            if not edit_title.text().strip() or not edit_crop.text().strip() or not edit_technical.toPlainText().strip() or not edit_area.text().strip():
+            technical_assessment_value = edit_technical.toPlainText().strip()
+            if not edit_title.text().strip() or not edit_crop.text().strip() or not technical_assessment_value or not edit_area.text().strip():
                 QMessageBox.warning(dialog, "Validation", "Please fill all required OFT upper fields.")
                 return
             if edit_department.currentData() is None:
@@ -1472,13 +1716,13 @@ class ActivityFormWidget(QWidget):
                         "department_id": edit_department.currentData(),
                         "season": edit_season.currentText().strip(),
                         "activity_type": edit_activity.currentText().strip(),
-                        "description": edit_technical.toPlainText().strip(),
+                        "description": technical_assessment_value,
                         "remarks": f"OFT_META|District: {district}|Tehsil: {tehsil}",
                         "oft_title": edit_title.text().strip(),
                         "oft_batch_key": batch_key,
                         "oft_crop_variety": edit_crop.text().strip(),
                         "oft_farmer_count": len(dialog_farmer_forms),
-                        "oft_technical_assessment": edit_technical.toPlainText().strip(),
+                        "oft_technical_assessment": technical_assessment_value,
                         "oft_area": edit_area.text().strip(),
                         "oft_farmer_scientist": scientist,
                         "oft_farmer_purpose": purpose,
@@ -1504,108 +1748,409 @@ class ActivityFormWidget(QWidget):
             QMessageBox.warning(self, "Selection", "Select an FLD row first.")
             return
 
+        batch_records = ActivityService.fetch_oft_batch_records(self.selected_activity_id, "")
+        if not batch_records:
+            QMessageBox.warning(self, "Selection", "Could not load FLD data for edit dialog.")
+            return
+
+        common = batch_records[0]
+        activity_ids = [record["id"] for record in batch_records]
+
         dialog = QDialog(self)
-        dialog.setWindowTitle("Edit FLD Record")
-        dialog.resize(720, 560)
+        dialog.setWindowTitle("Edit FLD Batch")
+        dialog.resize(980, 760)
 
         root = QVBoxLayout(dialog)
-        form = QFormLayout()
-        form.setHorizontalSpacing(12)
-        form.setVerticalSpacing(8)
-        form.setLabelAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        root.setContentsMargins(10, 10, 10, 10)
+        root.setSpacing(10)
 
-        edit_farmer_name = QLineEdit(self.farmer_name_input.text().strip())
-        edit_village = QComboBox()
-        edit_village.setEditable(True)
-        edit_village.setInsertPolicy(QComboBox.NoInsert)
-        edit_village.addItems(ActivityService.list_villages())
-        self._configure_searchable_combo(edit_village)
-        edit_village.setCurrentText(self.village_input.currentText().strip())
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
 
-        edit_contact = QLineEdit(self.contact_input.text().strip())
+        content = QWidget()
+        content_layout = QVBoxLayout(content)
+        content_layout.setSpacing(10)
+
+        upper_card = QFrame()
+        upper_card.setObjectName("Card")
+        upper_form = QFormLayout(upper_card)
+        upper_form.setHorizontalSpacing(12)
+        upper_form.setVerticalSpacing(8)
+        upper_form.setLabelAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+
         edit_date = QDateEdit()
         edit_date.setCalendarPopup(True)
-        edit_date.setDate(self.date_input.date())
+        date_value = common.get("activity_date")
+        if date_value:
+            edit_date.setDate(QDate(date_value.year, date_value.month, date_value.day))
+        else:
+            edit_date.setDate(QDate.currentDate())
+
+        edit_title = QLineEdit(common.get("oft_title", ""))
+        edit_crop = QLineEdit(common.get("oft_crop_variety", ""))
+        edit_count = QLineEdit(str(common.get("oft_farmer_count") or len(batch_records)))
+        edit_count.setReadOnly(True)
+        edit_area = QLineEdit(common.get("oft_area", ""))
+
+        edit_department = QComboBox()
+        edit_department.addItem("Select Department", None)
+        for dept in self.departments:
+            if dept.name.strip().lower() == "agricultural extension":
+                continue
+            edit_department.addItem(dept.name, dept.id)
+        dept_idx = edit_department.findData(common.get("department_id"))
+        if dept_idx >= 0:
+            edit_department.setCurrentIndex(dept_idx)
+
+        edit_activity = QComboBox()
+        edit_activity.addItems(["Demonstration"])
+
+        edit_season = QComboBox()
+        edit_season.addItems(["Kharif", "Rabi"])
+        season_idx = edit_season.findText(common.get("season", ""))
+        if season_idx >= 0:
+            edit_season.setCurrentIndex(season_idx)
+
+        upper_form.addRow("Date*", edit_date)
+        upper_form.addRow("Title of FLD*", edit_title)
+        upper_form.addRow("Crop Variety*", edit_crop)
+        upper_form.addRow("No. of Farmers*", edit_count)
+        upper_form.addRow("Area*", edit_area)
+        upper_form.addRow("Department*", edit_department)
+        upper_form.addRow("Activity Type*", edit_activity)
+        upper_form.addRow("Season*", edit_season)
+        content_layout.addWidget(upper_card)
+
+        farmers_title = QLabel("Farmer Details")
+        farmers_title.setObjectName("CardTitle")
+        content_layout.addWidget(farmers_title)
+
+        dialog_farmer_forms = []
+        for index, record in enumerate(batch_records):
+            farmer_card = QFrame()
+            farmer_card.setObjectName("Card")
+            farmer_layout = QFormLayout(farmer_card)
+            farmer_layout.setHorizontalSpacing(12)
+            farmer_layout.setVerticalSpacing(8)
+            farmer_layout.setLabelAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+
+            farmer_name = QLineEdit(record.get("farmer_name", ""))
+            farmer_village = QLineEdit(record.get("village", ""))
+            farmer_mobile = QLineEdit(record.get("contact_number", ""))
+            farmer_scientist = QLineEdit(record.get("oft_farmer_scientist", ""))
+            farmer_purpose = QComboBox()
+            farmer_purpose.addItems(["Visitor Entry", "Consultation"])
+            purpose_idx = farmer_purpose.findText(record.get("oft_farmer_purpose", ""))
+            if purpose_idx >= 0:
+                farmer_purpose.setCurrentIndex(purpose_idx)
+
+            farmer_district = QComboBox()
+            farmer_district.setEditable(True)
+            farmer_district.addItem("Select District", None)
+            for district_name in sorted(MH_DISTRICT_TEHSILS.keys()):
+                farmer_district.addItem(district_name, district_name)
+            self._configure_searchable_combo(farmer_district)
+            district_text = record.get("oft_farmer_district", "")
+            district_idx = farmer_district.findText(district_text)
+            if district_idx >= 0:
+                farmer_district.setCurrentIndex(district_idx)
+            elif district_text:
+                farmer_district.setEditText(district_text)
+
+            farmer_tehsil = QComboBox()
+            farmer_tehsil.setEditable(True)
+            farmer_tehsil.addItem("Select Tehsil", None)
+            self._configure_searchable_combo(farmer_tehsil)
+
+            def _refresh_edit_tehsils(_idx: int = -1, district_combo=farmer_district, tehsil_combo=farmer_tehsil, selected_text=record.get("oft_farmer_tehsil", "")) -> None:
+                district_value = district_combo.currentText().strip()
+                tehsil_combo.blockSignals(True)
+                tehsil_combo.clear()
+                tehsil_combo.addItem("Select Tehsil", None)
+                if self._is_valid_district(district_value):
+                    for tehsil_name in MH_DISTRICT_TEHSILS.get(district_value, []):
+                        tehsil_combo.addItem(tehsil_name, tehsil_name)
+                    tehsil_combo.setEnabled(True)
+                else:
+                    tehsil_combo.setEnabled(False)
+                if selected_text:
+                    text_idx = tehsil_combo.findText(selected_text)
+                    if text_idx >= 0:
+                        tehsil_combo.setCurrentIndex(text_idx)
+                    else:
+                        tehsil_combo.setEditText(selected_text)
+                else:
+                    tehsil_combo.setCurrentIndex(0)
+                tehsil_combo.blockSignals(False)
+
+            _refresh_edit_tehsils()
+            farmer_district.currentIndexChanged.connect(_refresh_edit_tehsils)
+
+            farmer_layout.addRow(f"Farmer {index + 1} Name*", farmer_name)
+            farmer_layout.addRow("Farmer Village*", farmer_village)
+            farmer_layout.addRow("Mobile No.*", farmer_mobile)
+            farmer_layout.addRow("Scientist*", farmer_scientist)
+            farmer_layout.addRow("Purpose*", farmer_purpose)
+            farmer_layout.addRow("District*", farmer_district)
+            farmer_layout.addRow("Tehsil*", farmer_tehsil)
+
+            dialog_farmer_forms.append(
+                {
+                    "farmer_name": farmer_name,
+                    "village": farmer_village,
+                    "mobile": farmer_mobile,
+                    "scientist": farmer_scientist,
+                    "purpose": farmer_purpose,
+                    "district": farmer_district,
+                    "tehsil": farmer_tehsil,
+                }
+            )
+            content_layout.addWidget(farmer_card)
+
+        content_layout.addStretch(1)
+        scroll.setWidget(content)
+        root.addWidget(scroll)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        root.addWidget(buttons)
+        buttons.rejected.connect(dialog.reject)
+
+        def _save_fld_dialog_changes() -> None:
+            if not edit_title.text().strip() or not edit_crop.text().strip() or not edit_area.text().strip():
+                QMessageBox.warning(dialog, "Validation", "Please fill all required FLD upper fields.")
+                return
+            if edit_department.currentData() is None:
+                QMessageBox.warning(dialog, "Validation", "Please select Department.")
+                return
+
+            try:
+                for index, form in enumerate(dialog_farmer_forms):
+                    farmer_name = form["farmer_name"].text().strip()
+                    village = form["village"].text().strip()
+                    mobile = form["mobile"].text().strip()
+                    scientist = form["scientist"].text().strip()
+                    purpose = form["purpose"].currentText().strip()
+                    district = form["district"].currentText().strip()
+                    tehsil = form["tehsil"].currentText().strip()
+
+                    if not farmer_name or not village or not scientist or not purpose:
+                        QMessageBox.warning(dialog, "Validation", f"Please fill all farmer fields in Farmer Form {index + 1}.")
+                        return
+                    if not mobile.isdigit() or len(mobile) < 10:
+                        QMessageBox.warning(dialog, "Validation", f"Enter valid mobile number in Farmer Form {index + 1}.")
+                        return
+                    if not self._is_valid_district(district) or not self._is_valid_tehsil(district, tehsil):
+                        QMessageBox.warning(dialog, "Validation", f"Select valid district/tehsil in Farmer Form {index + 1}.")
+                        return
+
+                    payload = {
+                        "module_type": self.module_name,
+                        "farmer_name": farmer_name,
+                        "village": village,
+                        "contact_number": mobile,
+                        "activity_date": edit_date.date().toPyDate(),
+                        "department_id": edit_department.currentData(),
+                        "season": edit_season.currentText().strip(),
+                        "activity_type": edit_activity.currentText().strip(),
+                        "description": "",
+                        "remarks": f"OFT_META|District: {district}|Tehsil: {tehsil}",
+                        "oft_title": edit_title.text().strip(),
+                        "oft_batch_key": common.get("oft_batch_key", ""),
+                        "oft_crop_variety": edit_crop.text().strip(),
+                        "oft_farmer_count": len(dialog_farmer_forms),
+                        "oft_technical_assessment": "",
+                        "oft_area": edit_area.text().strip(),
+                        "oft_farmer_scientist": scientist,
+                        "oft_farmer_purpose": purpose,
+                        "oft_farmer_district": district,
+                        "oft_farmer_tehsil": tehsil,
+                    }
+                    ActivityService.update_activity(activity_ids[index], payload, self.current_user.id)
+
+                QMessageBox.information(dialog, "Updated", "FLD batch updated successfully.")
+                dialog.accept()
+                self._reset_form()
+                self._load_table()
+            except Exception as exc:
+                QMessageBox.critical(dialog, "Error", f"Could not update FLD batch: {exc}")
+
+        buttons.accepted.connect(_save_fld_dialog_changes)
+        dialog.exec_()
+
+    def _open_visitor_farmers_edit_dialog(self) -> None:
+        if self.module_name != "Visitor Farmers":
+            return
+        if not self.selected_activity_id:
+            QMessageBox.warning(self, "Selection", "Select a Visitor Farmers row to edit.")
+            return
+
+        row_data = self._table_row_records[self.table.currentRow()] if self.table.currentRow() < len(self._table_row_records) else None
+        if not row_data:
+            QMessageBox.warning(self, "Selection", "Could not load Visitor Farmers record.")
+            return
+
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Edit Visitor Farmer")
+        dialog.resize(600, 700)
+
+        root = QVBoxLayout(dialog)
+        root.setContentsMargins(10, 10, 10, 10)
+        root.setSpacing(10)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+
+        content = QWidget()
+        content_layout = QVBoxLayout(content)
+        content_layout.setSpacing(10)
+
+        farmer_card = QFrame()
+        farmer_card.setObjectName("Card")
+        farmer_layout = QFormLayout(farmer_card)
+        farmer_layout.setHorizontalSpacing(12)
+        farmer_layout.setVerticalSpacing(8)
+        farmer_layout.setLabelAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+
+        edit_date = QDateEdit()
+        edit_date.setCalendarPopup(True)
+        date_value = row_data.get("activity_date")
+        if date_value:
+            if hasattr(date_value, 'year'):
+                edit_date.setDate(QDate(date_value.year, date_value.month, date_value.day))
+            else:
+                edit_date.setDate(QDate.fromString(str(date_value), "yyyy-MM-dd"))
+        else:
+            edit_date.setDate(QDate.currentDate())
+
+        edit_farmer_name = QLineEdit(row_data.get("farmer_name", ""))
+        edit_mobile = QLineEdit(row_data.get("contact_number", ""))
+        edit_scientist = QLineEdit(row_data.get("description", ""))
+        edit_village = QLineEdit(row_data.get("village", ""))
 
         edit_department = QComboBox()
         edit_department.addItem("Select Department", None)
         for dept in self.departments:
             edit_department.addItem(dept.name, dept.id)
-        dept_idx = edit_department.findData(self.department_combo.currentData())
+        dept_idx = edit_department.findData(row_data.get("department_id"))
         if dept_idx >= 0:
             edit_department.setCurrentIndex(dept_idx)
 
-        edit_season = QComboBox()
-        edit_season.addItems(["Kharif", "Rabi"])
-        season_idx = edit_season.findText(self.season_combo.currentText().strip())
-        if season_idx >= 0:
-            edit_season.setCurrentIndex(season_idx)
+        edit_activity = QComboBox()
+        edit_activity.addItems(["Visitor Entry", "Consultation"])
+        activity_idx = edit_activity.findText(row_data.get("activity_type", ""))
+        if activity_idx >= 0:
+            edit_activity.setCurrentIndex(activity_idx)
 
-        edit_description = QTextEdit(self.description_input.toPlainText().strip())
-        edit_description.setFixedHeight(90)
-        edit_remarks = QTextEdit(self.remarks_input.toPlainText().strip())
-        edit_remarks.setFixedHeight(90)
+        edit_district = QComboBox()
+        edit_district.setEditable(True)
+        edit_district.addItem("Select District", None)
+        for district_name in sorted(MH_DISTRICT_TEHSILS.keys()):
+            edit_district.addItem(district_name, district_name)
+        self._configure_searchable_combo(edit_district)
+        
+        district_value = row_data.get("district", "")
+        district_idx = edit_district.findText(district_value)
+        if district_idx >= 0:
+            edit_district.setCurrentIndex(district_idx)
+        elif district_value:
+            edit_district.setEditText(district_value)
 
-        form.addRow("Farmer Name*", edit_farmer_name)
-        form.addRow("Village*", edit_village)
-        form.addRow("Contact Number*", edit_contact)
-        form.addRow("Date*", edit_date)
-        form.addRow("Department*", edit_department)
-        form.addRow("Season*", edit_season)
-        form.addRow("Description", edit_description)
-        form.addRow("Remarks", edit_remarks)
-        root.addLayout(form)
+        edit_tehsil = QComboBox()
+        edit_tehsil.setEditable(True)
+        edit_tehsil.addItem("Select Tehsil", None)
+        self._configure_searchable_combo(edit_tehsil)
+
+        def _refresh_edit_tehsils(_idx: int = -1, district_combo=edit_district, tehsil_combo=edit_tehsil, selected_text=row_data.get("tehsil", "")) -> None:
+            district_value = district_combo.currentText().strip()
+            tehsil_combo.blockSignals(True)
+            tehsil_combo.clear()
+            tehsil_combo.addItem("Select Tehsil", None)
+            if self._is_valid_district(district_value):
+                for tehsil_name in MH_DISTRICT_TEHSILS.get(district_value, []):
+                    tehsil_combo.addItem(tehsil_name, tehsil_name)
+                tehsil_combo.setEnabled(True)
+            else:
+                tehsil_combo.setEnabled(False)
+            if selected_text:
+                text_idx = tehsil_combo.findText(selected_text)
+                if text_idx >= 0:
+                    tehsil_combo.setCurrentIndex(text_idx)
+                else:
+                    tehsil_combo.setEditText(selected_text)
+            else:
+                tehsil_combo.setCurrentIndex(0)
+            tehsil_combo.blockSignals(False)
+
+        _refresh_edit_tehsils()
+        edit_district.currentIndexChanged.connect(_refresh_edit_tehsils)
+
+        farmer_layout.addRow("Date*", edit_date)
+        farmer_layout.addRow("Name of Farmer*", edit_farmer_name)
+        farmer_layout.addRow("Mobile No.*", edit_mobile)
+        farmer_layout.addRow("Name of Scientist*", edit_scientist)
+        farmer_layout.addRow("Village*", edit_village)
+        farmer_layout.addRow("District*", edit_district)
+        farmer_layout.addRow("Tehsil*", edit_tehsil)
+        farmer_layout.addRow("Department*", edit_department)
+        farmer_layout.addRow("Purpose*", edit_activity)
+
+        content_layout.addWidget(farmer_card)
+        content_layout.addStretch(1)
+        scroll.setWidget(content)
+        root.addWidget(scroll)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
-        buttons.rejected.connect(dialog.reject)
         root.addWidget(buttons)
+        buttons.rejected.connect(dialog.reject)
 
-        def _save_fld_dialog_changes() -> None:
+        def _save_visitor_dialog_changes() -> None:
             farmer_name = edit_farmer_name.text().strip()
-            village = edit_village.currentText().strip()
-            contact = edit_contact.text().strip()
-            department_id = edit_department.currentData()
-            season = edit_season.currentText().strip()
-            description = edit_description.toPlainText().strip()
-            remarks = edit_remarks.toPlainText().strip()
+            mobile = edit_mobile.text().strip()
+            scientist = edit_scientist.text().strip()
+            village = edit_village.text().strip()
+            district = edit_district.currentText().strip()
+            tehsil = edit_tehsil.currentText().strip()
+            activity = edit_activity.currentText().strip()
 
-            if not farmer_name or not village or not contact:
-                QMessageBox.warning(dialog, "Validation", "Please fill all required fields marked with *.")
+            if not farmer_name or not mobile or not scientist or not village or not activity:
+                QMessageBox.warning(dialog, "Validation", "Please fill all required fields.")
                 return
-            if not contact.isdigit() or len(contact) < 10:
-                QMessageBox.warning(dialog, "Validation", "Contact number must be numeric and at least 10 digits.")
+            if not mobile.isdigit() or len(mobile) < 10:
+                QMessageBox.warning(dialog, "Validation", "Enter valid mobile number (at least 10 digits).")
                 return
-            if department_id is None:
+            if edit_department.currentData() is None:
                 QMessageBox.warning(dialog, "Validation", "Please select Department.")
                 return
-
-            department_name = edit_department.currentText().strip()
-            if department_name != "Horticulture":
-                season = "Kharif"
-
-            payload = {
-                "module_type": self.module_name,
-                "farmer_name": farmer_name,
-                "village": village,
-                "contact_number": contact,
-                "activity_date": edit_date.date().toPyDate(),
-                "department_id": department_id,
-                "season": season,
-                "activity_type": "FLD Entry",
-                "description": description,
-                "remarks": remarks,
-            }
+            if not self._is_valid_district(district):
+                QMessageBox.warning(dialog, "Validation", "Please select valid District.")
+                return
+            if not self._is_valid_tehsil(district, tehsil):
+                QMessageBox.warning(dialog, "Validation", "Please select valid Tehsil.")
+                return
 
             try:
+                payload = {
+                    "module_type": self.module_name,
+                    "farmer_name": farmer_name,
+                    "village": village,
+                    "contact_number": mobile,
+                    "activity_date": edit_date.date().toPyDate(),
+                    "department_id": edit_department.currentData(),
+                    "activity_type": activity,
+                    "description": scientist,
+                    "remarks": f"District: {district}|Tehsil: {tehsil}",
+                }
                 ActivityService.update_activity(self.selected_activity_id, payload, self.current_user.id)
-                QMessageBox.information(dialog, "Updated", "FLD record updated successfully.")
+                QMessageBox.information(dialog, "Updated", "Visitor Farmer record updated successfully.")
                 dialog.accept()
                 self._reset_form()
                 self._load_table()
             except Exception as exc:
-                QMessageBox.critical(dialog, "Error", f"Could not update FLD record: {exc}")
+                QMessageBox.critical(dialog, "Error", f"Could not update Visitor Farmer record: {exc}")
 
-        buttons.accepted.connect(_save_fld_dialog_changes)
+        buttons.accepted.connect(_save_visitor_dialog_changes)
         dialog.exec_()
 
     def _edit_oft_batch_records(self) -> None:
@@ -1670,11 +2215,12 @@ class ActivityFormWidget(QWidget):
             QMessageBox.warning(self, "Selection", "Select a row to delete.")
             return
 
-        if self.module_name == "On Farm Testing (OFT)" and self.oft_selected_activity_ids:
+        if self._is_oft_style_module() and self.oft_selected_activity_ids:
+            module_short = "OFT" if self.module_name == "On Farm Testing (OFT)" else "FLD"
             confirm = QMessageBox.question(
                 self,
                 "Confirm Delete",
-                f"Delete selected OFT batch ({len(self.oft_selected_activity_ids)} farmer records)?",
+                f"Delete selected {module_short} batch ({len(self.oft_selected_activity_ids)} farmer records)?",
             )
         else:
             confirm = QMessageBox.question(self, "Confirm Delete", "Delete selected record?")
@@ -1682,10 +2228,11 @@ class ActivityFormWidget(QWidget):
             return
 
         try:
-            if self.module_name == "On Farm Testing (OFT)" and self.oft_selected_activity_ids:
+            if self._is_oft_style_module() and self.oft_selected_activity_ids:
                 for activity_id in self.oft_selected_activity_ids:
                     ActivityService.delete_activity(activity_id, self.current_user.id)
-                QMessageBox.information(self, "Deleted", "Selected OFT batch deleted successfully.")
+                module_short = "OFT" if self.module_name == "On Farm Testing (OFT)" else "FLD"
+                QMessageBox.information(self, "Deleted", f"Selected {module_short} batch deleted successfully.")
             else:
                 ActivityService.delete_activity(self.selected_activity_id, self.current_user.id)
                 QMessageBox.information(self, "Deleted", "Record deleted successfully.")
@@ -1702,10 +2249,8 @@ class ActivityFormWidget(QWidget):
             self.oft_table_edit_btn.setEnabled(False)
         if hasattr(self, "oft_table_delete_btn"):
             self.oft_table_delete_btn.setEnabled(False)
-        if hasattr(self, "fld_table_edit_btn") and self.fld_table_edit_btn is not None:
-            self.fld_table_edit_btn.setEnabled(False)
-        if hasattr(self, "fld_table_delete_btn") and self.fld_table_delete_btn is not None:
-            self.fld_table_delete_btn.setEnabled(False)
+        if hasattr(self, "table_delete_btn") and self.table_delete_btn is not None:
+            self.table_delete_btn.setEnabled(False)
         self.farmer_name_input.clear()
         self.contact_input.clear()
         self.date_input.setDate(QDate.currentDate())
@@ -1714,32 +2259,43 @@ class ActivityFormWidget(QWidget):
         self._refresh_season_options()
         if self.activity_type_input.count() > 0:
             self.activity_type_input.setCurrentIndex(0)
+
         if self.module_name == "Visitor Farmers":
             self.district_input.setCurrentIndex(0)
             self._on_district_changed()
             self.scientist_input.clear()
-        elif self.module_name == "On Farm Testing (OFT)":
+            if hasattr(self.village_input, "setCurrentIndex"):
+                self.village_input.setCurrentIndex(-1)
+        elif self._is_oft_style_module():
             self.season_combo.setCurrentIndex(0)
             self.farmer_name_input.clear()
             self.village_input.clear()
             self.contact_input.clear()
-            self.description_input.clear()
-            self.remarks_input.clear()
+            if self.module_name == "On Farm Testing (OFT)":
+                self._clear_oft_technical_assessment()
+            while self.oft_farmer_boxes_layout.count():
+                item = self.oft_farmer_boxes_layout.takeAt(0)
+                widget = item.widget()
+                if widget is not None:
+                    widget.deleteLater()
             self.oft_farmer_forms = []
+            self.current_farmer_index = 0
             self.oft_boxes_visible = False
             if hasattr(self, "oft_farmer_boxes_card"):
-                while self.oft_farmer_boxes_layout.count():
-                    item = self.oft_farmer_boxes_layout.takeAt(0)
-                    widget = item.widget()
-                    if widget is not None:
-                        widget.deleteLater()
                 self.oft_farmer_boxes_card.hide()
+            if hasattr(self, "oft_boxes_scroll"):
                 self.oft_boxes_scroll.hide()
-            self._update_oft_saved_summary()
+            if hasattr(self, "oft_saved_summary_label"):
+                self.oft_saved_summary_label.setText("Saved farmer forms: 0")
         else:
+            if hasattr(self.village_input, "setCurrentIndex"):
+                self.village_input.setCurrentIndex(-1)
             self.description_input.clear()
             self.remarks_input.clear()
-        self._update_oft_form_visibility()
+            if self.module_name == "Front Line Demonstrations (FLD)":
+                self._clear_fld_technical_assessment()
+
+        self._load_table()
 
     def _on_filter_date_mode_changed(self, mode: str) -> None:
         show_custom = mode == "Custom Range"
@@ -1789,57 +2345,32 @@ class ActivityFormWidget(QWidget):
 
     def _on_row_selected(self, row: int, _column: int) -> None:
         row_data = self._table_row_records[row] if row < len(self._table_row_records) else None
-        self.selected_activity_id = int(self.table.item(row, 0).text())
+        self.selected_activity_id = int(row_data["id"]) if row_data else None
         if hasattr(self, "oft_table_edit_btn"):
             self.oft_table_edit_btn.setEnabled(True)
         if hasattr(self, "oft_table_delete_btn"):
             self.oft_table_delete_btn.setEnabled(True)
-        if hasattr(self, "fld_table_edit_btn") and self.fld_table_edit_btn is not None:
-            self.fld_table_edit_btn.setEnabled(True)
-        if hasattr(self, "fld_table_delete_btn") and self.fld_table_delete_btn is not None:
-            self.fld_table_delete_btn.setEnabled(True)
-        self.farmer_name_input.setText(self.table.item(row, 1).text())
-        village_value = self.table.item(row, 2).text().strip()
-        if self.module_name != "On Farm Testing (OFT)":
-            self._refresh_village_options(selected_village=village_value)
-        self.contact_input.setText(self.table.item(row, 3).text())
-        self.date_input.setDate(QDate.fromString(self.table.item(row, 4).text(), "yyyy-MM-dd"))
+        if hasattr(self, "table_edit_btn") and self.table_edit_btn is not None:
+            self.table_edit_btn.setEnabled(True)
+        if hasattr(self, "table_delete_btn") and self.table_delete_btn is not None:
+            self.table_delete_btn.setEnabled(True)
+        if self.module_name != "Visitor Farmers" and not self._is_oft_style_module():
+            self.farmer_name_input.setText(self.table.item(row, 1).text())
+            village_value = self.table.item(row, 2).text().strip()
+            self.contact_input.setText(self.table.item(row, 3).text())
+            self.date_input.setDate(QDate.fromString(self.table.item(row, 4).text(), "yyyy-MM-dd"))
 
-        department_name = self.table.item(row, 5).text()
-        idx = self.department_combo.findText(department_name)
-        if idx >= 0:
-            self.department_combo.setCurrentIndex(idx)
+            department_name = self.table.item(row, 5).text()
+            idx = self.department_combo.findText(department_name)
+            if idx >= 0:
+                self.department_combo.setCurrentIndex(idx)
 
-        self._refresh_activity_type_options()
-        self._update_oft_form_visibility()
-        
-        if self.module_name == "Visitor Farmers":
-            # Visitor Farmers includes District and Tehsil columns.
-            activity_type = self.table.item(row, 8).text()
-            if activity_type:
-                type_idx = self.activity_type_input.findText(activity_type)
-                if type_idx >= 0:
-                    self.activity_type_input.setCurrentIndex(type_idx)
-                elif self.activity_type_input.isEditable():
-                    self.activity_type_input.setEditText(activity_type)
-            
-            self.scientist_input.setText(self.table.item(row, 9).text())
-            district_value = self.table.item(row, 6).text().strip()
-            tehsil_value = self.table.item(row, 7).text().strip()
-            remarks_value = self.table.item(row, 10).text().strip()
-            if district_value in {"", "N/A"} or tehsil_value in {"", "N/A"}:
-                parsed_district, parsed_tehsil = ActivityService._extract_district_tehsil(remarks_value)
-                district_value = parsed_district or district_value
-                tehsil_value = parsed_tehsil or tehsil_value
-            district_idx = self.district_input.findText(district_value)
-            if district_idx >= 0:
-                self.district_input.setCurrentIndex(district_idx)
-                self._on_district_changed(selected_tehsil=tehsil_value, selected_village=village_value)
-            tehsil_idx = self.tehsil_input.findText(tehsil_value)
-            if tehsil_idx >= 0:
-                self.tehsil_input.setCurrentIndex(tehsil_idx)
-            self._refresh_village_options(selected_village=village_value)
-        elif self.module_name == "On Farm Testing (OFT)":
+            self._refresh_activity_type_options()
+            self._update_oft_form_visibility()
+        else:
+            self._refresh_activity_type_options()
+            self._update_oft_form_visibility()
+        if self._is_oft_style_module():
             oft_batch_key = (row_data or {}).get("oft_batch_key", "").strip() if row_data else ""
             batch_records = ActivityService.fetch_oft_batch_records(self.selected_activity_id, oft_batch_key)
             if not batch_records:
@@ -1852,70 +2383,6 @@ class ActivityFormWidget(QWidget):
             common = batch_records[0]
             self.oft_selected_activity_ids = [record["id"] for record in batch_records]
             self.oft_selected_batch_key = common.get("oft_batch_key", "")
-
-            date_value = common.get("activity_date")
-            if date_value:
-                self.date_input.setDate(QDate(date_value.year, date_value.month, date_value.day))
-
-            self.farmer_name_input.setText(common.get("oft_title", ""))
-            self.village_input.setText(common.get("oft_crop_variety", ""))
-            self.contact_input.setText(str(common.get("oft_farmer_count") or len(batch_records)))
-            self.description_input.setText(common.get("oft_technical_assessment", ""))
-            self.remarks_input.setText(common.get("oft_area", ""))
-
-            activity_type = common.get("activity_type", "")
-            type_idx = self.activity_type_input.findText(activity_type)
-            if type_idx >= 0:
-                self.activity_type_input.setCurrentIndex(type_idx)
-
-            season = common.get("season", "")
-            season_idx = self.season_combo.findText(season)
-            if season_idx >= 0:
-                self.season_combo.setCurrentIndex(season_idx)
-
-            self._show_oft_farmer_boxes()
-
-            for idx, record in enumerate(batch_records):
-                if idx >= len(self.oft_farmer_forms):
-                    break
-                form_state = self.oft_farmer_forms[idx]
-                form_state["farmer_name"].setText(record.get("farmer_name", ""))
-                form_state["mobile"].setText(record.get("contact_number", ""))
-                form_state["scientist"].setText(record.get("oft_farmer_scientist", ""))
-
-                purpose_text = record.get("oft_farmer_purpose", "")
-                purpose_idx = form_state["purpose"].findText(purpose_text)
-                if purpose_idx >= 0:
-                    form_state["purpose"].setCurrentIndex(purpose_idx)
-                elif purpose_text:
-                    form_state["purpose"].setCurrentText(purpose_text)
-
-                district_text = record.get("oft_farmer_district", "")
-                district_idx = form_state["district"].findText(district_text)
-                if district_idx >= 0:
-                    form_state["district"].setCurrentIndex(district_idx)
-                elif district_text:
-                    form_state["district"].setEditText(district_text)
-
-                tehsil_text = record.get("oft_farmer_tehsil", "")
-                tehsil_idx = form_state["tehsil"].findText(tehsil_text)
-                if tehsil_idx >= 0:
-                    form_state["tehsil"].setCurrentIndex(tehsil_idx)
-                elif tehsil_text:
-                    form_state["tehsil"].setEditText(tehsil_text)
-
-                village_text = record.get("village", "")
-                village_idx = form_state["village"].findText(village_text)
-                if village_idx >= 0:
-                    form_state["village"].setCurrentIndex(village_idx)
-                elif village_text:
-                    form_state["village"].setEditText(village_text)
-
-                form_state["saved"] = True
-                form_state["state_label"].setText("Saved")
-                form_state["save_btn"].setText("Saved")
-
-            self._update_oft_saved_summary()
         else:
             # For other modules: Season is at column 6, Activity at column 7
             activity_type = self.table.item(row, 7).text()
@@ -1932,7 +2399,10 @@ class ActivityFormWidget(QWidget):
             if season_idx >= 0:
                 self.season_combo.setCurrentIndex(season_idx)
             
-            self.description_input.setText(self.table.item(row, 8).text())
+            if self.module_name == "Front Line Demonstrations (FLD)":
+                self._set_fld_technical_assessment(self.table.item(row, 8).text())
+            else:
+                self.description_input.setText(self.table.item(row, 8).text())
             self.remarks_input.setText(self.table.item(row, 9).text())
 
     def _on_district_changed(
@@ -2005,7 +2475,7 @@ class ActivityFormWidget(QWidget):
                 self.villages = ActivityService.list_villages_for_visitor(district_value, tehsil_value)
             else:
                 self.villages = []
-        elif self.module_name == "On Farm Testing (OFT)":
+        elif self._is_oft_style_module():
             district_value = self.oft_district_input.currentText().strip()
             tehsil_value = self.oft_taluka_input.currentText().strip()
             has_district = self._is_valid_district(district_value)
@@ -2057,9 +2527,6 @@ class ActivityFormWidget(QWidget):
         ]:
             return "N/A"
 
-        if self.module_name == "Front Line Demonstrations (FLD)" and department_name != "Horticulture":
-            return "N/A"
-
         if not season_value or season_value.lower() in {"not required", "na", "n/a", "none", "null"}:
             return "N/A"
 
@@ -2069,7 +2536,7 @@ class ActivityFormWidget(QWidget):
         activity_value = (row_data.get("activity_type") or "").strip()
         department_name = (row_data.get("department") or "").strip()
 
-        if self.module_name in ["Front Line Demonstrations (FLD)", "Training Programmes", "Vocational Training Programmes"]:
+        if self.module_name in ["Training Programmes", "Vocational Training Programmes"]:
             return "N/A"
 
         if not activity_value or activity_value.lower() in {
@@ -2125,10 +2592,12 @@ class ActivityFormWidget(QWidget):
         )
         self.total_records = total
         self._table_row_records = records
+        serial_start = (self.current_page - 1) * self.page_size
 
         self.table.setRowCount(0)
         for row_idx, row_data in enumerate(records):
             self.table.insertRow(row_idx)
+            serial_number = serial_start + row_idx + 1
             display_season = self._format_season_for_display(row_data)
             display_activity = self._format_activity_for_display(row_data)
             oft_district, oft_taluka, oft_remarks = self._parse_oft_remarks(row_data.get("remarks", ""))
@@ -2136,7 +2605,7 @@ class ActivityFormWidget(QWidget):
             if self.module_name == "Visitor Farmers":
                 district_value, tehsil_value = ActivityService._extract_district_tehsil(row_data.get("remarks", ""))
                 values = [
-                    row_data["id"],
+                    serial_number,
                     row_data["farmer_name"],
                     row_data["village"],
                     row_data["contact_number"],
@@ -2148,9 +2617,9 @@ class ActivityFormWidget(QWidget):
                     self._format_optional_text_for_display(row_data["description"]),
                     self._format_optional_text_for_display(row_data["remarks"]),
                 ]
-            elif self.module_name == "On Farm Testing (OFT)":
+            elif self._is_oft_style_module():
                 values = [
-                    row_data["id"],
+                    serial_number,
                     str(row_data["activity_date"]),
                     self._format_optional_text_for_display(row_data.get("oft_title", "")),
                     self._format_optional_text_for_display(row_data.get("oft_crop_variety", "")),
@@ -2162,15 +2631,18 @@ class ActivityFormWidget(QWidget):
                     self._format_optional_text_for_display(row_data.get("oft_farmer_purpose", "")),
                     self._format_optional_text_for_display(row_data.get("oft_farmer_district", "")),
                     self._format_optional_text_for_display(row_data.get("oft_farmer_tehsil", "")),
-                    self._format_optional_text_for_display(row_data.get("oft_technical_assessment", "")),
+                ]
+                if self.module_name == "On Farm Testing (OFT)":
+                    values.append(self._format_optional_text_for_display(row_data.get("oft_technical_assessment", "")))
+                values.extend([
                     self._format_optional_text_for_display(row_data.get("oft_area", "")),
                     self._format_optional_text_for_display(row_data["department"]),
                     display_activity,
                     display_season,
-                ]
+                ])
             else:
                 values = [
-                    row_data["id"],
+                    serial_number,
                     row_data["farmer_name"],
                     row_data["village"],
                     row_data["contact_number"],
